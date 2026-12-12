@@ -25,7 +25,7 @@
 // the bottom row FREEZE, PRESETS ▶ and, on its last key, BLACKOUT.
 
 import { randomBytes } from 'node:crypto';
-import { defineModule, type Ctx, type KeySetParams } from '@rcs/module-sdk';
+import { defineModule, type Ctx, type KeySetParams, type RackObject } from '@rcs/module-sdk';
 import { ControlError, Monitor, describe, type MonitorEvent } from './monitor.js';
 import { identify, isSubnet, localSubnets } from './scan.js';
 import { type ControlRequest, type ProcessorConfig, type ProcessorKind, type ProcessorView, type Severity, type WallLayout, type WallView, tileTemperatureSummary, wallGroupsFromLoops, worstSeverity } from './shared.js';
@@ -155,6 +155,10 @@ interface Runtime {
   scanning: boolean;
   found: Found[];
   drawTimer: NodeJS.Timeout | null;
+  /** The rack objects as last sent, so the unit hears only changes. */
+  rackSent: string;
+  /** A failed rack.set was logged; quiet until one succeeds. */
+  rackWarned: boolean;
 }
 let rt: Runtime | null = null;
 
@@ -430,6 +434,7 @@ function soon(ctx: C): void {
     if (!rt) return;
     rt.drawTimer = null;
     quiet(reportStatus(ctx));
+    quiet(reportRack(ctx));
     quiet(draw(ctx));
   }, 120);
 }
@@ -441,6 +446,38 @@ async function reportStatus(ctx: C): Promise<void> {
   const sev = overall(list);
   if (up === list.length) return ctx.status('connected', sev === 'ok' ? (up === 1 ? '' : `${up} processors`) : `${activeAlerts().length} alerts`);
   return ctx.status(up ? 'connecting' : 'disconnected', `${up} of ${list.length} processors answering`);
+}
+
+const RACK_STATUS = { ok: 'good', warning: 'warning', critical: 'critical' } as const;
+
+/**
+ * Every processor as a rack object for the unit's rack lights, in the colour of its own health. One not read yet
+ * (unknown) is left out until its first poll answers or fails. Sizes are the operator's, so units is never set.
+ */
+export function rackObjects(list: Pick<ProcessorView, 'id' | 'name' | 'severity'>[]): RackObject[] {
+  return list
+    .flatMap((p) => (p.severity === 'unknown' ? [] : [{ id: p.id.slice(0, 64), label: short(p.name, 40), status: RACK_STATUS[p.severity] }]))
+    .slice(0, 64);
+}
+
+/** Sends the rack objects when they change. Controllers before 0.27.0 have no ctx.rack, so this does nothing there. */
+async function reportRack(ctx: C): Promise<void> {
+  const r = rt;
+  if (!r) return;
+  const list = rackObjects(views());
+  const key = JSON.stringify(list);
+  if (key === r.rackSent) return;
+  r.rackSent = key;
+  try {
+    await ctx.rack?.set(list);
+    r.rackWarned = false;
+  } catch (e) {
+    // Try again after the next poll; the rack lights are not worth a crash or a log line per poll.
+    r.rackSent = '';
+    if (r.rackWarned) return;
+    r.rackWarned = true;
+    await ctx.log('warning', `Rack lights not updated: ${(e as Error).message}`);
+  }
 }
 
 // ---- selection: the module's own state ---------------------------------------------------------
@@ -731,7 +768,7 @@ export default defineModule<State, Config>({
     if (rt) rt.monitor.stop();
     const c = cfg(ctx);
     const monitor = new Monitor({ pollIntervalMs: pollMs(), requestTimeoutMs: timeoutMs(), thresholds: c.thresholds ?? DEFAULT_THRESHOLDS, dataDir: ctx.dataDir });
-    const r: Runtime = (rt = { monitor, topology: new Topology(), walls: [], view: 'overview', procPage: 0, presetPage: 0, armed: null, scanning: false, found: [], drawTimer: null });
+    const r: Runtime = (rt = { monitor, topology: new Topology(), walls: [], view: 'overview', procPage: 0, presetPage: 0, armed: null, scanning: false, found: [], drawTimer: null, rackSent: '[]', rackWarned: false });
     await ctx.state.init({ proc: '' });
     await ctx.strip.set([
       { id: 'overview', label: 'Overview', icon: 'assets/overview.svg' },

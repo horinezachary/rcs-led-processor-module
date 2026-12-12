@@ -3,7 +3,7 @@
 // and the web view's messages.
 import { startTestModule, type TestModule } from '@rcs/module-sdk/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import mod, { KEY, type Config, type State } from '../src/index.js';
+import mod, { KEY, rackObjects, type Config, type State } from '../src/index.js';
 import { CoexSimulator } from '../src/sim/coex.js';
 import { TesseraSimulator } from '../src/sim/tessera.js';
 import { DEFAULT_THRESHOLDS } from '../src/thresholds.js';
@@ -116,6 +116,47 @@ describe('alerts', () => {
     await sim!.sendUi({ type: 'thresholds', values: { tempWarnC: 30 } });
     expect(sim!.config.thresholds.tempWarnC).toBe(30);
     await until(() => last().alerts.some((a: any) => a.rule === 'temperature'), 3000, 'for a temperature alert');
+  });
+});
+
+describe('rack lights', () => {
+  it('reports each processor read so far in the colour of its health, sized by the operator', () => {
+    const list = rackObjects([
+      { id: 'a', name: 'Stage Main', severity: 'ok' },
+      { id: 'b', name: 'Stage Backup', severity: 'unknown' },
+      { id: 'c', name: 'Side IMAG', severity: 'warning' },
+      { id: 'd', name: 'Rear', severity: 'critical' }
+    ]);
+    expect(list).toEqual([
+      { id: 'a', label: 'Stage Main', status: 'good' },
+      { id: 'c', label: 'Side IMAG', status: 'warning' },
+      { id: 'd', label: 'Rear', status: 'critical' }
+    ]);
+  });
+
+  it('keeps to the unit\'s limits', () => {
+    const many = Array.from({ length: 70 }, (_, i) => ({ id: `${i}`.padStart(70, 'x'), name: `${'é'.repeat(45)}${i}`, severity: 'ok' as const }));
+    const list = rackObjects(many);
+    expect(list).toHaveLength(64);
+    expect(list[0]!.id).toHaveLength(64);
+    expect([...list[0]!.label]).toHaveLength(40);
+  });
+
+  it('sends the processors to the unit after their first read, and again only when one changes', async () => {
+    const { t, port } = await tessera();
+    const { port: cport } = await coex();
+    await start([entry('00000001', 'brompton', port), entry('00000002', 'coex', cport)]);
+    await until(() => sim!.rack.length === 2, 3000, 'for the rack objects');
+    expect(sim!.rack).toEqual([
+      { id: '00000001', label: 'Stage Main', status: 'good' },
+      { id: '00000002', label: 'Side IMAG', status: 'good' }
+    ]);
+    const sent = sim!.rack;
+    await new Promise((r) => setTimeout(r, 500)); // a few polls with nothing new
+    expect(sim!.rack).toBe(sent);
+    t.scenario = 'fan-failure';
+    await until(() => sim!.rack[0]?.status === 'critical', 3000, 'for the critical rack object');
+    expect(sim!.logs.some((l) => /rack lights/i.test(l.text))).toBe(false);
   });
 });
 

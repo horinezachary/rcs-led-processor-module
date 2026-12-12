@@ -21,6 +21,8 @@ come from [LEDScreenControl](https://github.com/horinezachary/LEDScreenControl).
   each chain. COEX walls come from the processor's own cabinet map, with port loads. Tap a processor, box or chain
   for its details; the header tabs choose the wall on this screen only.
 - **Setup**: processors by address (or found by a network scan), Allow controls, and the alert limits.
+- **Rack lights**: each processor goes to the unit as a rack object in its health colour once it has been read
+  (host 0.27.0 and later); place it on its rack units in the controller's web view.
 
 On a taller touchscreen (1920×1080) the Overview cards take the full height (one row up to four
 processors, two rows beyond) and add every temperature and fan against its limit, the chains of the
